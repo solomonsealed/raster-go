@@ -1,0 +1,11 @@
+# The module has no dependencies yet; gomod is here for when it has one.
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
