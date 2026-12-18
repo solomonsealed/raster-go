@@ -11,8 +11,12 @@ import "slices"
 // Mean sets dst to the mean of each factor × factor block of src, valid when at
 // least half the block is, so a coarse cell never stands for a block that is
 // mostly no data. src is rows × cols, both multiples of factor, and dst
-// (rows/factor) × (cols/factor).
+// (rows/factor) × (cols/factor). A nonpositive factor, negative or nonmultiple
+// dimension, or a short buffer panics before writing to dst.
 func Mean(src []float64, rows, cols, factor int, dst []float64) {
+	if !checkBlocks(src, rows, cols, factor, dst) {
+		return
+	}
 	need := (factor*factor + 1) / 2
 	each(src, rows, cols, factor, dst, func(block []float64) float64 {
 		sum, n := 0.0, 0
@@ -34,6 +38,9 @@ func Mean(src []float64, rows, cols, factor int, dst []float64) {
 // first, reading the block row by row, wins, as in GDAL. It takes Mean's
 // arguments.
 func Mode(src []float64, rows, cols, factor int, dst []float64) {
+	if !checkBlocks(src, rows, cols, factor, dst) {
+		return
+	}
 	need := (factor*factor + 1) / 2
 	values := make([]float64, 0, factor*factor)
 	counts := make([]int, 0, factor*factor)
@@ -66,6 +73,9 @@ func Mode(src []float64, rows, cols, factor int, dst []float64) {
 // quantities. A block with no valid cell has no data. It takes Mean's
 // arguments.
 func Sum(src []float64, rows, cols, factor int, dst []float64) {
+	if !checkBlocks(src, rows, cols, factor, dst) {
+		return
+	}
 	each(src, rows, cols, factor, dst, func(block []float64) float64 {
 		sum, n := 0.0, 0
 		for _, v := range block {
@@ -82,6 +92,22 @@ func Sum(src []float64, rows, cols, factor int, dst []float64) {
 }
 
 var nan = func() float64 { var z float64; return z / z }()
+
+// checkBlocks validates the dimensions and buffers before allocating or writing,
+// and reports whether there are any blocks to reduce. Division avoids overflow
+// when checking that the buffers are large enough.
+func checkBlocks(src []float64, rows, cols, factor int, dst []float64) bool {
+	if factor <= 0 || rows < 0 || cols < 0 || rows%factor != 0 || cols%factor != 0 {
+		panic("overview: dimensions must be nonnegative multiples of a positive factor")
+	}
+	if rows == 0 || cols == 0 {
+		return false
+	}
+	if cols > len(src)/rows || cols/factor > len(dst)/(rows/factor) {
+		panic("overview: source or destination buffer is too short for the dimensions")
+	}
+	return true
+}
 
 func each(src []float64, rows, cols, factor int, dst []float64, f func(block []float64) float64) {
 	block := make([]float64, factor*factor)
