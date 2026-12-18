@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"os"
+	"slices"
 	"testing"
 )
 
@@ -101,5 +102,46 @@ func TestSumOfAllMissing(t *testing.T) {
 	Sum([]float64{n, n, n, n}, 2, 2, 2, dst)
 	if !math.IsNaN(dst[0]) {
 		t.Errorf("sum %v", dst)
+	}
+}
+
+func TestInvalidOverviewDimensions(t *testing.T) {
+	for _, op := range []struct {
+		name string
+		run  func([]float64, int, int, int, []float64)
+	}{{"mean", Mean}, {"mode", Mode}, {"sum", Sum}} {
+		t.Run(op.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name                 string
+				rows, cols, factor   int
+				srcLength, dstLength int
+			}{
+				{"partial row and column", 3, 5, 2, 15, 6},
+				{"partial row", 3, 4, 2, 12, 4},
+				{"partial column", 4, 3, 2, 12, 4},
+				{"zero factor", 4, 4, 0, 16, 4},
+				{"negative factor", 4, 4, -2, 16, 4},
+				{"negative rows", -2, 4, 2, 0, 4},
+				{"negative columns", 4, -2, 2, 0, 4},
+				{"short source", 4, 4, 2, 15, 4},
+				{"short destination", 4, 4, 2, 16, 3},
+				{"overflowing dimensions", math.MaxInt - 1, 2, 2, 0, 0},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dst := slices.Repeat([]float64{-1}, tc.dstLength)
+					defer func() {
+						if recover() == nil {
+							t.Error("invalid dimensions were accepted")
+						}
+						if !slices.Equal(dst, slices.Repeat([]float64{-1}, tc.dstLength)) {
+							t.Errorf("destination changed: %v", dst)
+						}
+					}()
+					op.run(make([]float64, tc.srcLength), tc.rows, tc.cols, tc.factor, dst)
+				})
+			}
+			op.run(nil, 0, 4, 2, nil)
+			op.run(nil, 4, 0, 2, nil)
+		})
 	}
 }
