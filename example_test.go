@@ -1,7 +1,10 @@
 package raster_test
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"math"
 
 	raster "github.com/solomonsealed/raster-go"
 )
@@ -23,4 +26,29 @@ func Example() {
 	// Output:
 	// [11 12 14 15 NaN 19 20 22 24]
 	// 17.00
+}
+
+// A window of cells held in memory, read as any Reader is.
+func ExampleMemory() {
+	cells := []float64{
+		1, 2, 3, 4,
+		5, 6, 7, 8,
+		9, 10, 11, math.NaN(),
+	}
+	r, err := raster.NewMemory(3, 4, cells)
+	if err != nil {
+		panic(err)
+	}
+	ctx := context.Background()
+	dst := make([]float64, 2*2)
+	if err := r.ReadWindow(ctx, 1, 2, 2, 2, dst); err != nil {
+		panic(err)
+	}
+	fmt.Println(dst)
+
+	err = r.ReadWindow(ctx, 2, 3, 2, 2, dst)
+	fmt.Println(errors.Is(err, raster.ErrBounds))
+	// Output:
+	// [7 8 11 NaN]
+	// true
 }

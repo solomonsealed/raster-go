@@ -1,4 +1,5 @@
-// Package raster holds grid kernels for rasters.
+// Package raster holds grid kernels for rasters, and an interface for reading
+// a rectangular window of a raster's cells.
 //
 // A Grid is row-major float32 cells, W columns by H rows, with NaN for no
 // value, and a Mask the same layout of bools. The kernels take grids and masks
@@ -9,6 +10,11 @@
 // GreyOpen), a median within a mask (MaskedMedian), and gap filling
 // (FillNearest, FillHarmonic). Distances, radii and filter sides are in cells:
 // cells are square, and their centres one unit apart.
+//
+// A Reader reads a window of a raster as float64 cells, NaN where there is no
+// data. Memory is a Reader over cells in memory. Readers of Cloud Optimized
+// GeoTIFFs and Zarr arrays live outside this module, which needs nothing
+// outside the standard library.
 //
 // Package overview reduces blocks of fine cells to coarse ones, for image
 // pyramids: mean, mode and sum.
