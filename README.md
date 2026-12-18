@@ -83,7 +83,8 @@ and zarr-go.
   cells have one, `Sum` where any does. On a tie, `Mode` takes the value that
   reached the top count first, as GDAL does.
 - **Units.** Distances, radii and filter sides are in cells, and cells are
-  square. Filter sides are odd, and percentiles run from 0 to 100.
+  square. Filter sides are odd, and percentiles run from 0 to 100: a `p`
+  outside is taken as the nearer end, and a NaN `p` gives NaN.
 - **Sizes aren't checked.** Arguments of different sizes, a `V` that doesn't
   hold `W × H` cells, or a grid with no rows or no columns can make a kernel
   panic.
