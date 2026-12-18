@@ -1,0 +1,513 @@
+package raster
+
+import (
+	"math"
+	"slices"
+)
+
+// Grid is a float32 grid of W columns and H rows, row-major: cell (r, c) is
+// V[r*W+c]. NaN is no value. The zero Grid has no cells.
+type Grid struct {
+	W, H int
+	V    []float32
+}
+
+// NewGrid returns a grid of NaN.
+func NewGrid(w, h int) *Grid {
+	g := &Grid{W: w, H: h, V: make([]float32, w*h)}
+	for i := range g.V {
+		g.V[i] = float32(math.NaN())
+	}
+	return g
+}
+
+// Clone returns a copy.
+func (g *Grid) Clone() *Grid { return &Grid{g.W, g.H, slices.Clone(g.V)} }
+
+// Valid reports whether a cell has a value.
+func (g *Grid) Valid(i int) bool { return !isNaN(g.V[i]) }
+
+func isNaN(v float32) bool { return v != v }
+
+// NaN is the float32 no-value.
+var NaN = float32(math.NaN())
+
+// Mask is a bool grid, laid out as a Grid is. The zero Mask has no cells.
+type Mask struct {
+	W, H int
+	V    []bool
+}
+
+// NewMask returns an empty mask.
+func NewMask(w, h int) *Mask { return &Mask{W: w, H: h, V: make([]bool, w*h)} }
+
+// Clone returns a copy.
+func (m *Mask) Clone() *Mask { return &Mask{m.W, m.H, slices.Clone(m.V)} }
+
+// Any reports whether any cell is set.
+func (m *Mask) Any() bool { return slices.Contains(m.V, true) }
+
+// Count returns the cells set.
+func (m *Mask) Count() int {
+	n := 0
+	for _, v := range m.V {
+		if v {
+			n++
+		}
+	}
+	return n
+}
+
+// Or sets m to m or o, and returns m.
+func (m *Mask) Or(o *Mask) *Mask {
+	for i, v := range o.V {
+		m.V[i] = m.V[i] || v
+	}
+	return m
+}
+
+// AndNot clears in m the cells set in o, and returns m.
+func (m *Mask) AndNot(o *Mask) *Mask {
+	for i, v := range o.V {
+		if v {
+			m.V[i] = false
+		}
+	}
+	return m
+}
+
+// Not returns the complement.
+func (m *Mask) Not() *Mask {
+	o := NewMask(m.W, m.H)
+	for i, v := range m.V {
+		o.V[i] = !v
+	}
+	return o
+}
+
+// Percentiles returns, for each cell of a w × h grid, the p-th percentile (0
+// to 100, linear between order statistics, as NumPy's default) of the values
+// of the items in it, and NaN where there are none. cell gives each item's
+// cell, or -1 to skip it, and vals its value. The answer doesn't depend on the
+// order of the items.
+func Percentiles(w, h int, cell []int32, vals []float32, p float64) *Grid {
+	g := NewGrid(w, h)
+	n := w * h
+	start := make([]int32, n+1)
+	for _, c := range cell {
+		if c >= 0 {
+			start[c+1]++
+		}
+	}
+	for i := range n {
+		start[i+1] += start[i]
+	}
+	sorted := make([]float32, start[n])
+	pos := slices.Clone(start[:n])
+	for i, c := range cell {
+		if c >= 0 {
+			sorted[pos[c]] = vals[i]
+			pos[c]++
+		}
+	}
+	for c := range n {
+		s := sorted[start[c]:start[c+1]]
+		if len(s) == 0 {
+			continue
+		}
+		slices.Sort(s)
+		g.V[c] = quantile(s, p)
+	}
+	return g
+}
+
+func quantile(sorted []float32, p float64) float32 {
+	if len(sorted) == 1 {
+		return sorted[0]
+	}
+	f := p / 100 * float64(len(sorted)-1)
+	i := int(math.Floor(f))
+	if i >= len(sorted)-1 {
+		return sorted[len(sorted)-1]
+	}
+	t := float32(f - float64(i))
+	return sorted[i]*(1-t) + sorted[i+1]*t
+}
+
+// Quantile returns the p-th percentile of values, as Percentiles computes it
+// for a cell, and NaN for none. It sorts a copy of vals.
+func Quantile(vals []float32, p float64) float32 {
+	if len(vals) == 0 {
+		return NaN
+	}
+	s := slices.Clone(vals)
+	slices.Sort(s)
+	return quantile(s, p)
+}
+
+// edt1 is Felzenszwalb and Huttenlocher's 1-D squared distance transform of f,
+// with the index of each nearest source.
+func edt1(f []float64, d []float64, idx []int, v []int, z []float64) {
+	n := len(f)
+	k := 0
+	v[0] = 0
+	z[0], z[1] = math.Inf(-1), math.Inf(1)
+	for q := 1; q < n; q++ {
+		if math.IsInf(f[q], 1) {
+			continue
+		}
+		if math.IsInf(f[v[k]], 1) {
+			v[k] = q
+			continue
+		}
+		s := ((f[q] + float64(q*q)) - (f[v[k]] + float64(v[k]*v[k]))) / float64(2*q-2*v[k])
+		for s <= z[k] {
+			k--
+			if k < 0 {
+				break
+			}
+			s = ((f[q] + float64(q*q)) - (f[v[k]] + float64(v[k]*v[k]))) / float64(2*q-2*v[k])
+		}
+		k++
+		v[k] = q
+		z[k], z[k+1] = s, math.Inf(1)
+	}
+	k = 0
+	for q := range n {
+		for z[k+1] < float64(q) {
+			k++
+		}
+		if math.IsInf(f[v[k]], 1) {
+			d[q], idx[q] = math.Inf(1), -1
+			continue
+		}
+		d[q] = float64((q-v[k])*(q-v[k])) + f[v[k]]
+		idx[q] = v[k]
+	}
+}
+
+// Distance returns, for every cell, the Euclidean distance in cells to the
+// nearest cell of src, and that cell's index: an exact transform, as SciPy's
+// distance_transform_edt. Cells with no source anywhere get +Inf and -1. src
+// has at least one row and one column. It allocates up to 32 bytes a cell,
+// its results included.
+func Distance(src *Mask) (dist []float64, nearest []int) {
+	w, h := src.W, src.H
+	n := max(w, h)
+	f, d := make([]float64, n), make([]float64, n)
+	idx, v, z := make([]int, n), make([]int, n), make([]float64, n+1)
+	// Columns first: squared vertical distance and the nearest row.
+	colD := make([]float64, w*h)
+	colR := make([]int, w*h)
+	for c := range w {
+		for r := range h {
+			if src.V[r*w+c] {
+				f[r] = 0
+			} else {
+				f[r] = math.Inf(1)
+			}
+		}
+		edt1(f[:h], d[:h], idx[:h], v[:h], z[:h+1])
+		for r := range h {
+			colD[r*w+c], colR[r*w+c] = d[r], idx[r]
+		}
+	}
+	dist = make([]float64, w*h)
+	nearest = make([]int, w*h)
+	for r := range h {
+		copy(f[:w], colD[r*w:(r+1)*w])
+		edt1(f[:w], d[:w], idx[:w], v[:w], z[:w+1])
+		for c := range w {
+			i := r*w + c
+			if idx[c] < 0 {
+				dist[i], nearest[i] = math.Inf(1), -1
+				continue
+			}
+			dist[i] = math.Sqrt(d[c])
+			nearest[i] = colR[r*w+idx[c]]*w + idx[c]
+		}
+	}
+	return dist, nearest
+}
+
+// Dilate returns the cells within radius cells of the mask (a disc).
+func Dilate(m *Mask, radius float64) *Mask {
+	dist, _ := Distance(m)
+	o := NewMask(m.W, m.H)
+	for i, d := range dist {
+		o.V[i] = d <= radius
+	}
+	return o
+}
+
+// Erode returns the cells further than radius cells from outside the mask.
+// Cells past the grid's edge count as set, so a mask touching the edge isn't
+// eaten from it: the halo is what keeps edges honest.
+func Erode(m *Mask, radius float64) *Mask {
+	inv := m.Not()
+	dist, _ := Distance(inv)
+	o := NewMask(m.W, m.H)
+	for i, d := range dist {
+		o.V[i] = d > radius
+	}
+	return o
+}
+
+// Close dilates then erodes: it fills gaps and holes up to twice radius wide.
+func Close(m *Mask, radius float64) *Mask { return Erode(Dilate(m, radius), radius) }
+
+// Open erodes then dilates: it removes parts narrower than twice radius.
+func Open(m *Mask, radius float64) *Mask { return Dilate(Erode(m, radius), radius) }
+
+// Components labels 8-connected components of a mask from 1, in the order of
+// their first cells, and returns their sizes in cells (sizes[0] is unused).
+// Cells the mask doesn't set have label 0.
+func Components(m *Mask) (labels []int32, sizes []int) {
+	w, h := m.W, m.H
+	labels = make([]int32, w*h)
+	sizes = []int{0}
+	stack := []int{}
+	for s := range m.V {
+		if !m.V[s] || labels[s] != 0 {
+			continue
+		}
+		id := int32(len(sizes))
+		sizes = append(sizes, 0)
+		labels[s] = id
+		stack = append(stack[:0], s)
+		for len(stack) > 0 {
+			i := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			sizes[id]++
+			r, c := i/w, i%w
+			for dr := -1; dr <= 1; dr++ {
+				for dc := -1; dc <= 1; dc++ {
+					rr, cc := r+dr, c+dc
+					if rr < 0 || rr >= h || cc < 0 || cc >= w {
+						continue
+					}
+					j := rr*w + cc
+					if m.V[j] && labels[j] == 0 {
+						labels[j] = id
+						stack = append(stack, j)
+					}
+				}
+			}
+		}
+	}
+	return labels, sizes
+}
+
+// RemoveSmall clears components smaller than minCells, in a copy.
+func RemoveSmall(m *Mask, minCells int) *Mask {
+	labels, sizes := Components(m)
+	o := m.Clone()
+	for i, l := range labels {
+		if l != 0 && sizes[l] < minCells {
+			o.V[i] = false
+		}
+	}
+	return o
+}
+
+// FillHoles sets, in a copy, the holes in a mask of at most maxCells cells:
+// 8-connected components of its complement that don't touch the grid's edge.
+// m has at least one row and one column.
+func FillHoles(m *Mask, maxCells int) *Mask {
+	inv := m.Not()
+	labels, sizes := Components(inv)
+	edge := map[int32]bool{}
+	w, h := m.W, m.H
+	for c := range w {
+		edge[labels[c]], edge[labels[(h-1)*w+c]] = true, true
+	}
+	for r := range h {
+		edge[labels[r*w]], edge[labels[r*w+w-1]] = true, true
+	}
+	o := m.Clone()
+	for i, l := range labels {
+		if l != 0 && !edge[l] && sizes[l] <= maxCells {
+			o.V[i] = true
+		}
+	}
+	return o
+}
+
+// MinFilter and MaxFilter take the minimum or maximum over a square of side k
+// (odd), ignoring NaN. They make grey opening and closing. The square stops at
+// the grid's edge, and a cell whose square holds no value gets NaN.
+func MinFilter(g *Grid, k int) *Grid { return rank(g, k, func(a, b float32) bool { return a < b }) }
+
+// MaxFilter takes the maximum over a square of side k.
+func MaxFilter(g *Grid, k int) *Grid { return rank(g, k, func(a, b float32) bool { return a > b }) }
+
+func rank(g *Grid, k int, better func(a, b float32) bool) *Grid {
+	h := k / 2
+	tmp := NewGrid(g.W, g.H)
+	for r := range g.H {
+		for c := range g.W {
+			best := NaN
+			for cc := max(c-h, 0); cc <= min(c+h, g.W-1); cc++ {
+				v := g.V[r*g.W+cc]
+				if !isNaN(v) && (isNaN(best) || better(v, best)) {
+					best = v
+				}
+			}
+			tmp.V[r*g.W+c] = best
+		}
+	}
+	out := NewGrid(g.W, g.H)
+	for r := range g.H {
+		for c := range g.W {
+			best := NaN
+			for rr := max(r-h, 0); rr <= min(r+h, g.H-1); rr++ {
+				v := tmp.V[rr*g.W+c]
+				if !isNaN(v) && (isNaN(best) || better(v, best)) {
+					best = v
+				}
+			}
+			out.V[r*g.W+c] = best
+		}
+	}
+	return out
+}
+
+// GreyOpen is a minimum then a maximum filter: it lowers peaks narrower than k.
+func GreyOpen(g *Grid, k int) *Grid { return MaxFilter(MinFilter(g, k), k) }
+
+// MaskedMedian replaces every cell of within by the median of the cells of
+// within, with values, in the k × k square around it (k odd). Cells outside
+// within keep their values, so an edge never mixes a roof with the street
+// beside it. Cells without a value stay NaN. It returns a new grid.
+func MaskedMedian(g *Grid, within *Mask, k int) *Grid {
+	h := k / 2
+	out := g.Clone()
+	buf := make([]float32, 0, k*k)
+	for r := range g.H {
+		for c := range g.W {
+			i := r*g.W + c
+			if !within.V[i] || isNaN(g.V[i]) {
+				continue
+			}
+			buf = buf[:0]
+			for rr := max(r-h, 0); rr <= min(r+h, g.H-1); rr++ {
+				for cc := max(c-h, 0); cc <= min(c+h, g.W-1); cc++ {
+					j := rr*g.W + cc
+					if within.V[j] && !isNaN(g.V[j]) {
+						buf = append(buf, g.V[j])
+					}
+				}
+			}
+			slices.Sort(buf)
+			out.V[i] = quantile(buf, 50)
+		}
+	}
+	return out
+}
+
+// FillNearest gives every cell of target without a value the value of the
+// nearest cell with one, if it is within maxDist cells, and returns the cells
+// it filled. It writes g in place.
+func FillNearest(g *Grid, target *Mask, maxDist float64) *Mask {
+	have := NewMask(g.W, g.H)
+	for i := range g.V {
+		have.V[i] = !isNaN(g.V[i])
+	}
+	dist, nearest := Distance(have)
+	filled := NewMask(g.W, g.H)
+	for i := range g.V {
+		if target.V[i] && !have.V[i] && nearest[i] >= 0 && dist[i] <= maxDist {
+			g.V[i] = g.V[nearest[i]]
+			filled.V[i] = true
+		}
+	}
+	return filled
+}
+
+// FillHarmonic fills the cells of target that have no value with the harmonic
+// surface through the cells around them: Laplace's equation, solved by
+// successive over-relaxation from a nearest-neighbour start. It is how ground
+// is laid under a building: smooth, and through every measured edge. Cells of
+// target with no measured cell anywhere stay NaN. It writes g in place.
+// iterations bounds the sweeps over each 4-connected group of holes; a group
+// stops sooner once no value in it moves by 1e-4.
+func FillHarmonic(g *Grid, target *Mask, iterations int) {
+	have := NewMask(g.W, g.H)
+	for i := range g.V {
+		have.V[i] = !isNaN(g.V[i])
+	}
+	if !have.Any() {
+		return
+	}
+	_, nearest := Distance(have)
+	var holes []int
+	for i := range g.V {
+		if target.V[i] && !have.V[i] && nearest[i] >= 0 {
+			g.V[i] = g.V[nearest[i]]
+			holes = append(holes, i)
+		}
+	}
+	// Holes that touch only through measured cells don't affect each other,
+	// so each 4-connected group of holes relaxes until its own change is
+	// small. A hole's value then depends on its group and the cells around
+	// it, not on what else in the grid has no value: an area's edge, or a
+	// building in another part of the block.
+	const omega = 1.85
+	w := g.W
+	open := make([]bool, len(g.V)) // holes not yet in a group
+	for _, i := range holes {
+		open[i] = true
+	}
+	var group []int
+	for _, start := range holes {
+		if !open[start] {
+			continue
+		}
+		open[start] = false
+		group = append(group[:0], start)
+		for k := 0; k < len(group); k++ {
+			i := group[k]
+			r, c := i/w, i%w
+			for _, j := range [4]int{i - w, i + w, i - 1, i + 1} {
+				if j < 0 || j >= len(g.V) || (j/w != r && j%w != c) || !open[j] {
+					continue
+				}
+				open[j] = false
+				group = append(group, j)
+			}
+		}
+		slices.Sort(group)
+		relax(g, group, iterations, omega)
+	}
+}
+
+// relax runs successive over-relaxation over a group of holes, in index
+// order, until no value moves by 1e-4 or the iterations run out.
+func relax(g *Grid, holes []int, iterations int, omega float32) {
+	w := g.W
+	for range iterations {
+		var change float32
+		for _, i := range holes {
+			r, c := i/w, i%w
+			var sum float32
+			n := 0
+			for _, j := range [4]int{i - w, i + w, i - 1, i + 1} {
+				rr, cc := j/w, j%w
+				if j < 0 || j >= len(g.V) || (rr != r && cc != c) || isNaN(g.V[j]) {
+					continue
+				}
+				sum += g.V[j]
+				n++
+			}
+			if n == 0 {
+				continue
+			}
+			d := omega * (sum/float32(n) - g.V[i])
+			g.V[i] += d
+			change = max(change, float32(math.Abs(float64(d))))
+		}
+		if change < 1e-4 {
+			break
+		}
+	}
+}
