@@ -1,6 +1,7 @@
 package raster
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -79,6 +80,52 @@ func TestQuantile(t *testing.T) {
 	}
 	if !slices.Equal(vals, []float32{4, 1, 3, 2}) {
 		t.Errorf("vals reordered: %v", vals)
+	}
+}
+
+// A p below 0 is taken as 0 and one above 100 as 100, and a NaN p gives NaN,
+// whether a cell holds no value, one or many (issue #2: two or more values
+// panicked for a negative or NaN p, and on amd64 for p = +Inf or 1e300).
+func TestQuantileOutOfRange(t *testing.T) {
+	nan := float32(math.NaN())
+	same := func(a, b float32) bool { return a == b || (isNaN(a) && isNaN(b)) }
+	call := func(t *testing.T, name string, f func() []float32) (got []float32) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s panicked: %v", name, r)
+			}
+		}()
+		return f()
+	}
+	for _, c := range []struct {
+		p         float64
+		four, one float32 // of 4 1 3 2, and of 7
+	}{
+		{-1, 1, 7},
+		{-1e-9, 1, 7},
+		{math.Inf(-1), 1, 7},
+		{100.0001, 4, 7},
+		{150, 4, 7},
+		{1e300, 4, 7},
+		{math.Inf(1), 4, 7},
+		{math.NaN(), nan, nan},
+	} {
+		t.Run(fmt.Sprint(c.p), func(t *testing.T) {
+			want := []float32{c.four, c.one, nan}
+			got := call(t, "Quantile", func() []float32 {
+				return []float32{Quantile([]float32{4, 1, 3, 2}, c.p), Quantile([]float32{7}, c.p), Quantile(nil, c.p)}
+			})
+			if got != nil && !slices.EqualFunc(got, want, same) {
+				t.Errorf("Quantile of 4 1 3 2, of 7 and of none: got %v want %v", got, want)
+			}
+			got = call(t, "Percentiles", func() []float32 {
+				return Percentiles(3, 1, []int32{0, 1, 0, 0, 0}, []float32{4, 7, 1, 3, 2}, c.p).V
+			})
+			if got != nil && !slices.EqualFunc(got, want, same) {
+				t.Errorf("Percentiles of cells holding 4 1 3 2, 7 and none: got %v want %v", got, want)
+			}
+		})
 	}
 }
 

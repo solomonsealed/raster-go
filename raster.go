@@ -87,9 +87,10 @@ func (m *Mask) Not() *Mask {
 
 // Percentiles returns, for each cell of a w × h grid, the p-th percentile (0
 // to 100, linear between order statistics, as NumPy's default) of the values
-// of the items in it, and NaN where there are none. cell gives each item's
-// cell, or -1 to skip it, and vals its value. The answer doesn't depend on the
-// order of the items.
+// of the items in it, and NaN where there are none. A p below 0 is taken as 0
+// and one above 100 as 100, and a NaN p gives NaN in every cell, however many
+// items a cell holds. cell gives each item's cell, or -1 to skip it, and vals
+// its value. The answer doesn't depend on the order of the items.
 func Percentiles(w, h int, cell []int32, vals []float32, p float64) *Grid {
 	g := NewGrid(w, h)
 	n := w * h
@@ -122,8 +123,18 @@ func Percentiles(w, h int, cell []int32, vals []float32, p float64) *Grid {
 }
 
 func quantile(sorted []float32, p float64) float32 {
+	if p != p {
+		return NaN
+	}
 	if len(sorted) == 1 {
 		return sorted[0]
+	}
+	// Clamping before the arithmetic keeps i within sorted, and leaves every
+	// p from 0 to 100, -0 included, as it was.
+	if p < 0 {
+		p = 0
+	} else if p > 100 {
+		p = 100
 	}
 	f := p / 100 * float64(len(sorted)-1)
 	i := int(math.Floor(f))
@@ -135,7 +146,8 @@ func quantile(sorted []float32, p float64) float32 {
 }
 
 // Quantile returns the p-th percentile of values, as Percentiles computes it
-// for a cell, and NaN for none. It sorts a copy of vals.
+// for a cell, and NaN for none. A p below 0 is taken as 0 and one above 100 as
+// 100, and a NaN p gives NaN. It sorts a copy of vals.
 func Quantile(vals []float32, p float64) float32 {
 	if len(vals) == 0 {
 		return NaN
