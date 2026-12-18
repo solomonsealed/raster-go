@@ -7,30 +7,39 @@ import (
 )
 
 func TestDistanceMatchesBruteForce(t *testing.T) {
-	rng := rand.New(rand.NewPCG(1, 2))
-	for trial := range 20 {
-		w, h := 1+rng.IntN(40), 1+rng.IntN(40)
+	r := rand.New(rand.NewPCG(1, 2))
+	for iter := 0; iter < 400; iter++ {
+		w, h := 1+r.IntN(24), 1+r.IntN(24)
+		switch iter % 10 {
+		case 0:
+			w = 1
+		case 1:
+			h = 1
+		}
 		m := NewMask(w, h)
+		density := []float64{0, 0.01, 0.05, 0.3, 0.9}[r.IntN(5)]
 		for i := range m.V {
-			m.V[i] = rng.Float64() < 0.05*float64(trial%4)
+			m.V[i] = r.Float64() < density
 		}
 		dist, nearest := Distance(m)
 		for i := range m.V {
+			x, y := i%w, i/w
 			best := math.Inf(1)
 			for j, s := range m.V {
 				if s {
-					dr, dc := float64(i/w-j/w), float64(i%w-j%w)
-					best = min(best, math.Hypot(dr, dc))
+					best = min(best, math.Hypot(float64(j%w-x), float64(j/w-y)))
 				}
 			}
-			if math.Abs(dist[i]-best) > 1e-9 && !(math.IsInf(best, 1) && math.IsInf(dist[i], 1)) {
-				t.Fatalf("trial %d cell %d: got %v want %v", trial, i, dist[i], best)
-			}
-			if !math.IsInf(best, 1) {
-				j := nearest[i]
-				if !m.V[j] || math.Abs(math.Hypot(float64(i/w-j/w), float64(i%w-j%w))-best) > 1e-9 {
-					t.Fatalf("trial %d cell %d: nearest %d isn't a nearest source", trial, i, j)
+			if math.IsInf(best, 1) {
+				if !math.IsInf(dist[i], 1) || nearest[i] != -1 {
+					t.Fatalf("%dx%d cell %d: no source, got %v, %d", w, h, i, dist[i], nearest[i])
 				}
+				continue
+			}
+			n := nearest[i]
+			if math.Abs(dist[i]-best) > 1e-9 || n < 0 || n >= len(m.V) || !m.V[n] ||
+				math.Abs(math.Hypot(float64(n%w-x), float64(n/w-y))-best) > 1e-9 {
+				t.Fatalf("%dx%d cell %d: distance %v nearest %d, brute force %v", w, h, i, dist[i], n, best)
 			}
 		}
 	}
