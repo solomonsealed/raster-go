@@ -102,11 +102,10 @@ and changes no files.
 
 ## Releases and issues
 
-There is no tagged release yet: pin a commit, such as
-`go get github.com/solomonsealed/raster-go@main`, which records its
-pseudo-version in go.mod. Releases will be listed on the
-[releases page](https://github.com/solomonsealed/raster-go/releases). Report bugs
-and ask for kernels in [issues](https://github.com/solomonsealed/raster-go/issues).
+`go get github.com/solomonsealed/raster-go@latest` adds the latest version. The
+[releases page](https://github.com/solomonsealed/raster-go/releases) says what each
+one changes. Report bugs and ask for kernels in
+[issues](https://github.com/solomonsealed/raster-go/issues).
 
 ## License
 
