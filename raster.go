@@ -103,58 +103,122 @@ func Percentiles(w, h int, cell []int32, vals []float32, p float64) *Grid {
 	for i := range n {
 		start[i+1] += start[i]
 	}
-	sorted := make([]float32, start[n])
+	grouped := make([]float32, start[n])
 	pos := slices.Clone(start[:n])
 	for i, c := range cell {
 		if c >= 0 {
-			sorted[pos[c]] = vals[i]
+			grouped[pos[c]] = vals[i]
 			pos[c]++
 		}
 	}
 	for c := range n {
-		s := sorted[start[c]:start[c+1]]
+		s := grouped[start[c]:start[c+1]]
 		if len(s) == 0 {
 			continue
 		}
-		slices.Sort(s)
 		g.V[c] = quantile(s, p)
 	}
 	return g
 }
 
-func quantile(sorted []float32, p float64) float32 {
+// quantile returns the p-th percentile of vals, which it reorders.
+func quantile(vals []float32, p float64) float32 {
 	if p != p {
 		return NaN
 	}
-	if len(sorted) == 1 {
-		return sorted[0]
+	if len(vals) == 1 {
+		return vals[0]
 	}
-	// Clamping before the arithmetic keeps i within sorted, and leaves every
+	// Clamping before the arithmetic keeps i within vals, and leaves every
 	// p from 0 to 100, -0 included, as it was.
 	if p < 0 {
 		p = 0
 	} else if p > 100 {
 		p = 100
 	}
-	f := p / 100 * float64(len(sorted)-1)
-	i := int(math.Floor(f))
-	if i >= len(sorted)-1 {
-		return sorted[len(sorted)-1]
+	f := p / 100 * float64(len(vals)-1)
+	i := min(int(math.Floor(f)), len(vals)-1)
+	place(vals, i)
+	if i == len(vals)-1 {
+		return vals[i]
 	}
 	t := float32(f - float64(i))
-	return sorted[i]*(1-t) + sorted[i+1]*t
+	return vals[i]*(1-t) + vals[i+1]*t
+}
+
+// few is the number of values up to which sorting is as fast as selecting.
+const few = 12
+
+// place reorders vals so that the values at i and i+1 are the ones that
+// slices.Sort would put there.
+func place(vals []float32, i int) {
+	if len(vals) <= few {
+		slices.Sort(vals)
+		return
+	}
+	if slices.IsSorted(vals) {
+		return
+	}
+	for _, v := range vals {
+		// Only the sort can tell in which order it leaves 0 and -0, or NaN of
+		// different bits.
+		if isNaN(v) || v == 0 && math.Signbit(float64(v)) {
+			slices.Sort(vals)
+			return
+		}
+	}
+	selectNth(vals, i)
+	// The next value is the least of those after it.
+	for j := i + 2; j < len(vals); j++ {
+		if vals[j] < vals[i+1] {
+			vals[j], vals[i+1] = vals[i+1], vals[j]
+		}
+	}
+}
+
+// selectNth reorders s, which holds no NaN, so that s[n] is the value that
+// sorting would put there, with none larger before it and none smaller after
+// it. It is Hoare's selection: move the values below a pivot to the front and
+// those above it to the back, and go on in the part that holds n. That looks at
+// each value about three times. After eight, it sorts what is left, so no order
+// of the values takes quadratic time.
+func selectNth(s []float32, n int) {
+	for looks := 8 * len(s); len(s) > few && looks > 0; looks -= len(s) {
+		a, b, c := s[len(s)/4], s[len(s)/2], s[len(s)*3/4]
+		pivot := max(min(a, b), min(max(a, b), c)) // the median of the three
+		i, j := 0, len(s)-1
+		for i <= j {
+			for s[i] < pivot {
+				i++
+			}
+			for s[j] > pivot {
+				j--
+			}
+			if i <= j {
+				s[i], s[j] = s[j], s[i]
+				i++
+				j--
+			}
+		}
+		if n <= j {
+			s = s[:j+1]
+		} else if n >= i {
+			s, n = s[i:], n-i
+		} else {
+			return // s[n] is the pivot, between the two parts
+		}
+	}
+	slices.Sort(s)
 }
 
 // Quantile returns the p-th percentile of values, as Percentiles computes it
 // for a cell, and NaN for none. A p below 0 is taken as 0 and one above 100 as
-// 100, and a NaN p gives NaN. It sorts a copy of vals.
+// 100, and a NaN p gives NaN. It reorders a copy of vals.
 func Quantile(vals []float32, p float64) float32 {
 	if len(vals) == 0 {
 		return NaN
 	}
-	s := slices.Clone(vals)
-	slices.Sort(s)
-	return quantile(s, p)
+	return quantile(slices.Clone(vals), p)
 }
 
 // edt1 is Felzenszwalb and Huttenlocher's 1-D squared distance transform of f,
@@ -410,7 +474,6 @@ func MaskedMedian(g *Grid, within *Mask, k int) *Grid {
 					}
 				}
 			}
-			slices.Sort(buf)
 			out.V[i] = quantile(buf, 50)
 		}
 	}

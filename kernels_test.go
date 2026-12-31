@@ -3,9 +3,11 @@ package raster
 import (
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // mask reads rows of # (set) and . (clear).
@@ -81,6 +83,90 @@ func TestQuantile(t *testing.T) {
 	if !slices.Equal(vals, []float32{4, 1, 3, 2}) {
 		t.Errorf("vals reordered: %v", vals)
 	}
+}
+
+// Selecting gives the bits that sorting gives, whatever the values are and
+// whatever their order: 0 beside -0, ties, NaN and infinite values.
+func TestQuantileAsSorted(t *testing.T) {
+	r := rand.New(rand.NewPCG(9, 9))
+	inf, negZero := float32(math.Inf(1)), float32(math.Copysign(0, -1))
+	kinds := [][]float32{nil, {1, 2, 3, 4}, {0, negZero, 1, -1}, {inf, -inf, 1, 2, 3}, {NaN, 0, 1, 2}}
+	for iter := range 5000 {
+		vals := make([]float32, 1+r.IntN(200))
+		kind := kinds[iter%len(kinds)]
+		for i := range vals {
+			if vals[i] = r.Float32(); kind != nil {
+				vals[i] = kind[r.IntN(len(kind))]
+			}
+		}
+		switch r.IntN(4) {
+		case 0:
+			slices.Sort(vals)
+		case 1:
+			slices.Sort(vals)
+			slices.Reverse(vals)
+		}
+		sorted := slices.Clone(vals)
+		slices.Sort(sorted)
+		for _, p := range []float64{0, 10, 50, 95, 100, 100 * r.Float64()} {
+			got, want := Quantile(vals, p), quantile(sorted, p)
+			if math.Float32bits(got) != math.Float32bits(want) {
+				t.Fatalf("%vth percentile of %v: got %v, sorted %v", p, vals, got, want)
+			}
+		}
+	}
+}
+
+// A percentile takes a fraction of the time of sorting the values (issue #9),
+// and no order of the values makes it take many times as long. The fastest of
+// several runs in turn counts, so that a busy machine doesn't decide the test.
+func TestQuantileTime(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	random := make([]float32, 200_000)
+	for i := range random {
+		random[i] = r.Float32()
+	}
+	for _, c := range []struct {
+		name string
+		vals []float32
+		most float64 // of the time of sorting
+	}{{"random", random, 0.5}, {"worst", worstOrder(len(random)), 5}} {
+		sorting, selecting := time.Hour, time.Hour
+		for range 5 {
+			start := time.Now()
+			slices.Sort(slices.Clone(c.vals))
+			sorting = min(sorting, time.Since(start))
+			start = time.Now()
+			Quantile(c.vals, 50)
+			selecting = min(selecting, time.Since(start))
+		}
+		if float64(selecting) > c.most*float64(sorting) {
+			t.Errorf("%s order: the median took %v, sorting %v", c.name, selecting, sorting)
+		}
+	}
+}
+
+// worstOrder returns 1 to n in the order in which each pivot of selectNth is
+// the second smallest of the values left, so that it sets only two aside.
+func worstOrder(n int) []float32 {
+	vals := make([]float32, n)
+	at := make([]int, n) // where the value that is now at i began
+	for i := range at {
+		at[i] = i
+	}
+	next := float32(1)
+	for ; len(at) > few; at = at[2:] {
+		a, b := len(at)/4, len(at)/2 // two of the three that the pivot comes from
+		vals[at[a]], vals[at[b]] = next, next+1
+		next += 2
+		at[0], at[b] = at[b], at[0] // as the partition swaps them
+		at[1], at[a] = at[a], at[1]
+	}
+	for _, i := range at {
+		vals[i] = next
+		next++
+	}
+	return vals
 }
 
 // A p below 0 is taken as 0 and one above 100 as 100, and a NaN p gives NaN,
