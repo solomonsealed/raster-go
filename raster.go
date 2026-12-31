@@ -265,54 +265,62 @@ func edt1(f []float64, d []float64, idx []int, v []int, z []float64) {
 // Distance returns, for every cell, the Euclidean distance in cells to the
 // nearest cell of src, and that cell's index: an exact transform, as SciPy's
 // distance_transform_edt. Cells with no source anywhere get +Inf and -1. src
-// has at least one row and one column. It allocates up to 32 bytes a cell,
-// its results included.
+// has at least one row and one column. It allocates its results, 16 bytes a
+// cell, and 64 bytes a column.
 func Distance(src *Mask) (dist []float64, nearest []int) {
-	w, h := src.W, src.H
-	n := max(w, h)
-	f, d := make([]float64, n), make([]float64, n)
-	idx, v, z := make([]int, n), make([]int, n), make([]float64, n+1)
-	// Columns first: squared vertical distance and the nearest row.
-	colD := make([]float64, w*h)
-	colR := make([]int, w*h)
-	for c := range w {
-		for r := range h {
-			if src.V[r*w+c] {
-				f[r] = 0
-			} else {
-				f[r] = math.Inf(1)
-			}
-		}
-		edt1(f[:h], d[:h], idx[:h], v[:h], z[:h+1])
-		for r := range h {
-			colD[r*w+c], colR[r*w+c] = d[r], idx[r]
-		}
-	}
-	dist = make([]float64, w*h)
-	nearest = make([]int, w*h)
-	for r := range h {
-		copy(f[:w], colD[r*w:(r+1)*w])
-		edt1(f[:w], d[:w], idx[:w], v[:w], z[:w+1])
-		for c := range w {
-			i := r*w + c
-			if idx[c] < 0 {
-				dist[i], nearest[i] = math.Inf(1), -1
-				continue
-			}
-			dist[i] = math.Sqrt(d[c])
-			nearest[i] = colR[r*w+idx[c]]*w + idx[c]
-		}
-	}
+	dist, nearest = make([]float64, src.W*src.H), make([]int, src.W*src.H)
+	eachDistance(src, func(i int, d float64, j int) { dist[i], nearest[i] = d, j })
 	return dist, nearest
+}
+
+// eachDistance calls f for every cell i, row by row, with what Distance returns
+// for it. It holds the distances of one row at a time.
+func eachDistance(src *Mask, f func(i int, dist float64, nearest int)) {
+	w, h := src.W, src.H
+	// For each column, the row of the last source above row r, -1 for none, and
+	// of the first one from r on, h for none.
+	above, below := make([]int, w), make([]int, w)
+	for c := range w {
+		above[c], below[c] = -1, -1
+	}
+	near, sq := make([]int, w), make([]float64, w) // the nearer one, and its distance squared
+	d := make([]float64, w)
+	idx, v, z := make([]int, w), make([]int, w), make([]float64, w+1)
+	for r := range h {
+		// Along the columns: the nearest row, the one above if both are as near,
+		// and the squared distance to it. Then along the row.
+		for c := range w {
+			if below[c] < r {
+				n := r
+				for n < h && !src.V[n*w+c] {
+					n++
+				}
+				above[c], below[c] = below[c], n
+			}
+			row := below[c]
+			if a := above[c]; row == h || a >= 0 && r-a <= row-r {
+				row = a
+			}
+			near[c], sq[c] = row, math.Inf(1)
+			if row >= 0 {
+				sq[c] = float64((r - row) * (r - row))
+			}
+		}
+		edt1(sq, d, idx, v, z)
+		for c, k := range idx {
+			nearest := -1
+			if k >= 0 {
+				nearest = near[k]*w + k
+			}
+			f(r*w+c, math.Sqrt(d[c]), nearest)
+		}
+	}
 }
 
 // Dilate returns the cells within radius cells of the mask (a disc).
 func Dilate(m *Mask, radius float64) *Mask {
-	dist, _ := Distance(m)
 	o := NewMask(m.W, m.H)
-	for i, d := range dist {
-		o.V[i] = d <= radius
-	}
+	eachDistance(m, func(i int, d float64, _ int) { o.V[i] = d <= radius })
 	return o
 }
 
@@ -320,12 +328,8 @@ func Dilate(m *Mask, radius float64) *Mask {
 // Cells past the grid's edge count as set, so a mask touching the edge isn't
 // eaten from it: the halo is what keeps edges honest.
 func Erode(m *Mask, radius float64) *Mask {
-	inv := m.Not()
-	dist, _ := Distance(inv)
 	o := NewMask(m.W, m.H)
-	for i, d := range dist {
-		o.V[i] = d > radius
-	}
+	eachDistance(m.Not(), func(i int, d float64, _ int) { o.V[i] = d > radius })
 	return o
 }
 
@@ -521,14 +525,13 @@ func FillNearest(g *Grid, target *Mask, maxDist float64) *Mask {
 	for i := range g.V {
 		have.V[i] = !isNaN(g.V[i])
 	}
-	dist, nearest := Distance(have)
 	filled := NewMask(g.W, g.H)
-	for i := range g.V {
-		if target.V[i] && !have.V[i] && nearest[i] >= 0 && dist[i] <= maxDist {
-			g.V[i] = g.V[nearest[i]]
+	eachDistance(have, func(i int, d float64, j int) {
+		if target.V[i] && !have.V[i] && j >= 0 && d <= maxDist {
+			g.V[i] = g.V[j]
 			filled.V[i] = true
 		}
-	}
+	})
 	return filled
 }
 
@@ -547,14 +550,13 @@ func FillHarmonic(g *Grid, target *Mask, iterations int) {
 	if !have.Any() {
 		return
 	}
-	_, nearest := Distance(have)
 	var holes []int
-	for i := range g.V {
-		if target.V[i] && !have.V[i] && nearest[i] >= 0 {
-			g.V[i] = g.V[nearest[i]]
+	eachDistance(have, func(i int, _ float64, j int) {
+		if target.V[i] && !have.V[i] && j >= 0 {
+			g.V[i] = g.V[j]
 			holes = append(holes, i)
 		}
-	}
+	})
 	// Holes that touch only through measured cells don't affect each other,
 	// so each 4-connected group of holes relaxes until its own change is
 	// small. A hole's value then depends on its group and the cells around

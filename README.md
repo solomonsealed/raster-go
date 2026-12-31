@@ -70,10 +70,10 @@ and zarr-go.
 ## Limits
 
 - **Memory.** Every kernel holds whole grids. A `Grid` is 4 bytes a cell and a
-  `Mask` 1. `Distance` allocates up to 32 bytes a cell, so `Dilate`, `Erode`,
-  `Open`, `Close`, `FillNearest` and `FillHarmonic` take about 34, and
-  `FillHarmonic` 16 more a cell it fills. `Percentiles` takes 12 bytes a cell
-  and 4 an item.
+  `Mask` 1. `Distance` allocates 16 bytes a cell, its results. `Dilate` takes 1
+  byte a cell, `Erode`, `FillNearest` and `FillHarmonic` 2, and `Open` and
+  `Close` 3. `FillHarmonic` takes 16 more a cell it fills. All of these also
+  take 64 bytes a column. `Percentiles` takes 12 bytes a cell and 4 an item.
 - **No value.** NaN is no value. `Percentiles` gives NaN to a cell with no item.
   The filters and `MaskedMedian` leave out cells without a value, and the
   filters give NaN where a square has none. `FillNearest` and `FillHarmonic`
