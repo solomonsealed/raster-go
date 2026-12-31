@@ -11,18 +11,24 @@ import (
 	raster "github.com/solomonsealed/raster-go"
 )
 
+// The same bits as the first of the best values of each square, row by row: a 0
+// that comes before a -0 stays 0, and no value is always the same NaN.
 func TestRankFiltersMatchBruteForce(t *testing.T) {
 	r := rand.New(rand.NewSource(2))
-	same := func(a, b float32) bool { return a == b || (a != a && b != b) }
-	for iter := 0; iter < 300; iter++ {
-		w, h := 1+r.Intn(12), 1+r.Intn(12)
+	same := func(a, b float32) bool { return math.Float32bits(a) == math.Float32bits(b) }
+	special := []float32{0, float32(math.Copysign(0, -1)), float32(math.Inf(1)), float32(math.Inf(-1)), math.Float32frombits(0xffc00001)}
+	for iter := 0; iter < 3000; iter++ {
+		w, h := r.Intn(13), r.Intn(13)
 		g := raster.NewGrid(w, h)
 		for i := range g.V {
-			if r.Float64() < 0.7 {
+			switch p := r.Float64(); {
+			case p < 0.1*float64(iter%7):
+				g.V[i] = special[r.Intn(len(special))]
+			case p < 0.7:
 				g.V[i] = float32(r.Intn(100))
 			}
 		}
-		k := []int{1, 3, 5, 7}[r.Intn(4)]
+		k := []int{1, 3, 5, 7, 11, 25, 101, math.MaxInt, 2, 4, 0, -1, -2}[r.Intn(13)]
 		mn, mx := raster.MinFilter(g, k), raster.MaxFilter(g, k)
 		for y := 0; y < h; y++ {
 			for x := 0; x < w; x++ {

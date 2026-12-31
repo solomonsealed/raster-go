@@ -259,6 +259,19 @@ func TestRankFilters(t *testing.T) {
 	}
 }
 
+// The comparisons for a cell grow with the logarithm of k, not with k (issue #8:
+// a square of side 101 took 23 times those of one of side 5).
+func TestRankFilterWork(t *testing.T) {
+	g := NewGrid(300, 300)
+	work := func(k int) (n int) {
+		rank(g, k, func(best, v []float32) { n += len(v) })
+		return n
+	}
+	if small, large := work(5), work(101); large > 4*small {
+		t.Errorf("%d comparisons for k = 5 and %d for k = 101", small, large)
+	}
+}
+
 func TestFillNearest(t *testing.T) {
 	n := NaN
 	g := &Grid{W: 6, H: 1, V: []float32{1, n, n, n, n, 9}}

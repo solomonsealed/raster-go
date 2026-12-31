@@ -347,41 +347,74 @@ func FillHoles(m *Mask, maxCells int) *Mask {
 
 // MinFilter and MaxFilter take the minimum or maximum over a square of side k
 // (odd), ignoring NaN. They make grey opening and closing. The square stops at
-// the grid's edge, and a cell whose square holds no value gets NaN.
-func MinFilter(g *Grid, k int) *Grid { return rank(g, k, func(a, b float32) bool { return a < b }) }
+// the grid's edge, and a cell whose square holds no value gets NaN. The time
+// they take grows with the logarithm of k.
+func MinFilter(g *Grid, k int) *Grid { return rank(g, k, minInto) }
 
 // MaxFilter takes the maximum over a square of side k.
-func MaxFilter(g *Grid, k int) *Grid { return rank(g, k, func(a, b float32) bool { return a > b }) }
+func MaxFilter(g *Grid, k int) *Grid { return rank(g, k, maxInto) }
 
-func rank(g *Grid, k int, better func(a, b float32) bool) *Grid {
-	h := k / 2
-	tmp := NewGrid(g.W, g.H)
-	for r := range g.H {
-		for c := range g.W {
-			best := NaN
-			for cc := max(c-h, 0); cc <= min(c+h, g.W-1); cc++ {
-				v := g.V[r*g.W+cc]
-				if !isNaN(v) && (isNaN(best) || better(v, best)) {
-					best = v
-				}
-			}
-			tmp.V[r*g.W+c] = best
+// minInto sets each value of best to the smaller of itself and the one of v at
+// the same index, ignoring NaN. v can be a later part of best: each of its
+// values is read before it is set.
+func minInto(best, v []float32) {
+	best = best[:len(v)]
+	for i, x := range v {
+		if b := best[i]; x < b || isNaN(b) {
+			best[i] = x
 		}
 	}
-	out := NewGrid(g.W, g.H)
-	for r := range g.H {
-		for c := range g.W {
-			best := NaN
-			for rr := max(r-h, 0); rr <= min(r+h, g.H-1); rr++ {
-				v := tmp.V[rr*g.W+c]
-				if !isNaN(v) && (isNaN(best) || better(v, best)) {
-					best = v
-				}
-			}
-			out.V[r*g.W+c] = best
+}
+
+// maxInto is minInto for the larger value.
+func maxInto(best, v []float32) {
+	best = best[:len(v)]
+	for i, x := range v {
+		if b := best[i]; x > b || isNaN(b) {
+			best[i] = x
 		}
 	}
-	return out
+}
+
+// rank gives each cell the best value of the square around it: the best of each
+// row of the square, and then the best of those. Of equal values, such as 0 and
+// -0, the first counts.
+func rank(g *Grid, k int, into func(best, v []float32)) *Grid {
+	reach := k / 2
+	if reach < 0 { // a square without cells
+		return NewGrid(g.W, g.H)
+	}
+	// window looks to the right and down only. With cells without a value left
+	// of the grid and above it, the square around cell (r, c) of the grid starts
+	// at (r, c) of the larger one.
+	left, up := min(reach, g.W), min(reach, g.H)
+	line := make([]float32, left+g.W)
+	out := NewGrid(g.W, up+g.H)
+	for r := range g.H {
+		for i := range line {
+			line[i] = NaN
+		}
+		for c := range g.W {
+			if v := g.V[r*g.W+c]; !isNaN(v) {
+				line[left+c] = v
+			}
+		}
+		window(line, 1, 2*left+1, into)
+		copy(out.V[(up+r)*g.W:], line[:g.W])
+	}
+	window(out.V, g.W, 2*up+1, into)
+	return &Grid{g.W, g.H, slices.Clip(out.V[:g.W*g.H])}
+}
+
+// window sets each value of v to the best of the k values from it on, step
+// apart, or of as many as v has. It finds the best of 2, of 4, of 8 and so on
+// up to k, each from two shorter windows, of which the last two may overlap.
+func window(v []float32, step, k int, into func(best, v []float32)) {
+	for n := 1; n < k; {
+		more := min(n, k-n)
+		into(v, v[more*step:])
+		n += more
+	}
 }
 
 // GreyOpen is a minimum then a maximum filter: it lowers peaks narrower than k.
