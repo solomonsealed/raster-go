@@ -3,9 +3,12 @@ package raster
 import (
 	"math"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 )
 
+// Of sources that are as near as each other, the one furthest left counts, and
+// the upper one of those in a column.
 func TestDistanceMatchesBruteForce(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	for iter := 0; iter < 400; iter++ {
@@ -23,24 +26,48 @@ func TestDistanceMatchesBruteForce(t *testing.T) {
 		}
 		dist, nearest := Distance(m)
 		for i := range m.V {
-			x, y := i%w, i/w
-			best := math.Inf(1)
+			best, want := math.Inf(1), -1
 			for j, s := range m.V {
-				if s {
-					best = min(best, math.Hypot(float64(j%w-x), float64(j/w-y)))
+				if !s {
+					continue
+				}
+				x, y := j%w-i%w, j/w-i/w
+				if d := math.Sqrt(float64(x*x + y*y)); d < best || d == best && j%w < want%w {
+					best, want = d, j
 				}
 			}
-			if math.IsInf(best, 1) {
-				if !math.IsInf(dist[i], 1) || nearest[i] != -1 {
-					t.Fatalf("%dx%d cell %d: no source, got %v, %d", w, h, i, dist[i], nearest[i])
-				}
-				continue
+			if dist[i] != best || nearest[i] != want {
+				t.Fatalf("%dx%d cell %d: distance %v nearest %d, brute force %v, %d", w, h, i, dist[i], nearest[i], best, want)
 			}
-			n := nearest[i]
-			if math.Abs(dist[i]-best) > 1e-9 || n < 0 || n >= len(m.V) || !m.V[n] ||
-				math.Abs(math.Hypot(float64(n%w-x), float64(n/w-y))-best) > 1e-9 {
-				t.Fatalf("%dx%d cell %d: distance %v nearest %d, brute force %v", w, h, i, dist[i], n, best)
-			}
+		}
+	}
+}
+
+// The bytes a cell that README.md gives, on a grid where the few rows that the
+// kernels hold as well don't count.
+func TestBytesPerCell(t *testing.T) {
+	const side = 1000
+	m, none, g := NewMask(side, side), NewMask(side, side), NewGrid(side, side)
+	m.V[0], g.V[0] = true, 1
+	for _, c := range []struct {
+		name string
+		want float64
+		f    func()
+	}{
+		{"Distance", 16, func() { Distance(m) }},
+		{"Dilate", 1, func() { Dilate(m, 3) }},
+		{"Erode", 2, func() { Erode(m, 3) }},
+		{"Open", 3, func() { Open(m, 3) }},
+		{"Close", 3, func() { Close(m, 3) }},
+		{"FillNearest", 2, func() { FillNearest(g, none, 3) }},
+		{"FillHarmonic", 2, func() { FillHarmonic(g, none, 1) }},
+	} {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		c.f()
+		runtime.ReadMemStats(&after)
+		if got := float64(after.TotalAlloc-before.TotalAlloc) / (side * side); got > c.want+0.2 {
+			t.Errorf("%s allocates %.1f bytes a cell, want %v", c.name, got, c.want)
 		}
 	}
 }
