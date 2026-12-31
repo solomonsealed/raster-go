@@ -4,6 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -147,6 +148,78 @@ func TestFillHarmonicGroupsAreIndependent(t *testing.T) {
 			if i := r*w + c; small.has(r, c) && alone.V[i] != both.V[i] {
 				t.Fatalf("(%d,%d): %v filled alone, %v with another hole in the grid", r, c, alone.V[i], both.V[i])
 			}
+		}
+	}
+}
+
+// relax gives the bits of the sweep that finds each neighbour by its row and
+// column, also where infinite values turn a hole into NaN, at the grid's edges,
+// and in a grid of one column, where the cells above and below count twice.
+func TestRelaxKeepsBits(t *testing.T) {
+	r := rand.New(rand.NewPCG(10, 1))
+	inf := float32(math.Inf(1))
+	for iter := range 4000 {
+		w, h := 1+r.IntN(8), 1+r.IntN(8)
+		g := NewGrid(w, h)
+		for i := range g.V {
+			switch p := r.IntN(20); {
+			case p > 2:
+				g.V[i] = float32(100 * r.Float64())
+			case iter%4 == 0:
+				g.V[i] = []float32{inf, -inf, math.MaxFloat32}[p]
+			}
+		}
+		// A connected group of holes, each with a value to start from.
+		holes := []int{r.IntN(w * h)}
+		for range 2 * w * h {
+			i := holes[r.IntN(len(holes))]
+			j := i + []int{-w, w, -1, 1}[r.IntN(4)]
+			if j >= 0 && j < w*h && (j/w == i/w || j%w == i%w) && !slices.Contains(holes, j) {
+				holes = append(holes, j)
+			}
+		}
+		slices.Sort(holes)
+		for _, i := range holes {
+			if isNaN(g.V[i]) {
+				g.V[i] = 1
+			}
+		}
+		want, sweeps := g.Clone(), 1+r.IntN(60)
+		relaxByRowAndColumn(want, holes, sweeps, 1.85)
+		relax(g, holes, sweeps, 1.85)
+		for i, v := range g.V {
+			if math.Float32bits(v) != math.Float32bits(want.V[i]) && !(isNaN(v) && isNaN(want.V[i])) {
+				t.Fatalf("%dx%d, holes %v, %d sweeps, cell %d: got %v want %v", w, h, holes, sweeps, i, v, want.V[i])
+			}
+		}
+	}
+}
+
+func relaxByRowAndColumn(g *Grid, holes []int, iterations int, omega float32) {
+	w := g.W
+	for range iterations {
+		var change float32
+		for _, i := range holes {
+			r, c := i/w, i%w
+			var sum float32
+			n := 0
+			for _, j := range [4]int{i - w, i + w, i - 1, i + 1} {
+				rr, cc := j/w, j%w
+				if j < 0 || j >= len(g.V) || (rr != r && cc != c) || isNaN(g.V[j]) {
+					continue
+				}
+				sum += g.V[j]
+				n++
+			}
+			if n == 0 {
+				continue
+			}
+			d := omega * (sum/float32(n) - g.V[i])
+			g.V[i] += d
+			change = max(change, float32(math.Abs(float64(d))))
+		}
+		if change < 1e-4 {
+			break
 		}
 	}
 }

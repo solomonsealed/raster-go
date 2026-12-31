@@ -591,33 +591,56 @@ func FillHarmonic(g *Grid, target *Mask, iterations int) {
 	}
 }
 
-// relax runs successive over-relaxation over a group of holes, in index
-// order, until no value moves by 1e-4 or the iterations run out.
+// relax runs successive over-relaxation over a 4-connected group of holes, in
+// index order, until no value moves by 1e-4 or the iterations run out.
 func relax(g *Grid, holes []int, iterations int, omega float32) {
-	w := g.W
+	w, v := g.W, g.V
+	// The cells left and right of a hole count if they are in its row, so a
+	// sweep keeps track of where that starts. In a grid of one column they are
+	// the cells above and below, and count again, as if the column were a row.
+	length := w
+	if w == 1 {
+		length = len(v)
+	}
+	first := holes[0] - holes[0]%length
 	for range iterations {
 		var change float32
+		start := first
 		for _, i := range holes {
-			r, c := i/w, i%w
+			if i >= start+length {
+				start += length // a connected group skips no row
+			}
 			var sum float32
 			n := 0
-			for _, j := range [4]int{i - w, i + w, i - 1, i + 1} {
-				rr, cc := j/w, j%w
-				if j < 0 || j >= len(g.V) || (rr != r && cc != c) || isNaN(g.V[j]) {
-					continue
-				}
-				sum += g.V[j]
-				n++
+			if i >= w {
+				sum, n = include(sum, n, v[i-w])
+			}
+			if i+w < len(v) {
+				sum, n = include(sum, n, v[i+w])
+			}
+			if i > start {
+				sum, n = include(sum, n, v[i-1])
+			}
+			if i+1 < start+length {
+				sum, n = include(sum, n, v[i+1])
 			}
 			if n == 0 {
 				continue
 			}
-			d := omega * (sum/float32(n) - g.V[i])
-			g.V[i] += d
+			d := omega * (sum/float32(n) - v[i])
+			v[i] += d
 			change = max(change, float32(math.Abs(float64(d))))
 		}
 		if change < 1e-4 {
 			break
 		}
 	}
+}
+
+// include adds v to the sum of n values, unless it is NaN.
+func include(sum float32, n int, v float32) (float32, int) {
+	if isNaN(v) {
+		return sum, n
+	}
+	return sum + v, n + 1
 }
